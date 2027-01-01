@@ -4,6 +4,8 @@
  * Zero DOM dependencies. Pure ES2022+ double-precision Float64 algorithms.
  */
 
+import { missingNumber } from './import-safety.js';
+
 export const EPSILON = 1.0e-12;
 
 /**
@@ -246,16 +248,11 @@ export function computeUnivariateStats(rawValues) {
   const valid = [];
   let missingCount = 0;
   for (let i = 0; i < rawValues.length; i++) {
-    const v = rawValues[i];
-    if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) {
-      missingCount++;
+    const num = missingNumber(rawValues[i]);
+    if (Number.isFinite(num)) {
+      valid.push(num);
     } else {
-      const num = Number(v);
-      if (Number.isFinite(num)) {
-        valid.push(num);
-      } else {
-        missingCount++;
-      }
+      missingCount++;
     }
   }
 
@@ -748,8 +745,8 @@ export function computeDatasetDiagnostics(points) {
   const validPoints = [];
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
-    const x = Number(pt.x);
-    const y = Number(pt.y);
+    const x = missingNumber(pt.x);
+    const y = missingNumber(pt.y);
     if (Number.isFinite(x) && Number.isFinite(y)) {
       validPoints.push({
         id: pt.id ?? `obs_${i + 1}`,
@@ -1015,15 +1012,15 @@ export function computeSpearmanRank(xArr, yArr) {
  * Quadratic Polynomial Fit (y = b0 + b1*x + b2*x^2) via Gaussian Elimination with Partial Pivoting
  */
 export function fitQuadraticModel(points) {
-  const valid = points.filter(p => Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)));
+  const valid = points.filter(p => Number.isFinite(missingNumber(p.x)) && Number.isFinite(missingNumber(p.y)));
   const n = valid.length;
   if (n < 4) return null;
 
   let sx1 = 0, sx2 = 0, sx3 = 0, sx4 = 0;
   let sy = 0, sxy = 0, sx2y = 0;
   for (let i = 0; i < n; i++) {
-    const x = Number(valid[i].x);
-    const y = Number(valid[i].y);
+    const x = missingNumber(valid[i].x);
+    const y = missingNumber(valid[i].y);
     const x2 = x * x;
     sx1 += x;
     sx2 += x2;
@@ -1070,8 +1067,8 @@ export function fitQuadraticModel(points) {
   let sst = 0;
   let sse = 0;
   for (let i = 0; i < n; i++) {
-    const x = Number(valid[i].x);
-    const y = Number(valid[i].y);
+    const x = missingNumber(valid[i].x);
+    const y = missingNumber(valid[i].y);
     const yHat = b0 + b1 * x + b2 * x * x;
     sst += (y - meanY) * (y - meanY);
     sse += (y - yHat) * (y - yHat);
@@ -1155,7 +1152,9 @@ export function projectToExactMoments(points, targets) {
  * 2D Binning (Hexbin / Grid Density) for Overplotting Mitigation
  */
 export function compute2DBins(points, gridCount = 12) {
-  const valid = points.filter(p => Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)));
+  const valid = points
+    .map(p => ({ ...p, x: missingNumber(p.x), y: missingNumber(p.y) }))
+    .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
   if (valid.length === 0) return { bins: [], maxCount: 0 };
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -1203,30 +1202,38 @@ export function compute2DBins(points, gridCount = 12) {
  * Conforms strictly to STATISTICAL_STANDARDS.md Section K.2
  */
 export function computeACF(seriesValues, maxLag = 16) {
-  const valid = seriesValues.map(Number).filter(Number.isFinite);
-  const T = valid.length;
+  const series = (seriesValues || []).map(v => missingNumber(v));
+  const finiteIdx = [];
+  for (let t = 0; t < series.length; t++) {
+    if (Number.isFinite(series[t])) finiteIdx.push(t);
+  }
+  const T = finiteIdx.length;
   if (T < 3) return { valid: false, lags: [], bartlettBound: NaN };
 
-  const mean = valid.reduce((a, b) => a + b, 0) / T;
+  const mean = finiteIdx.reduce((a, t) => a + series[t], 0) / T;
   let gamma0 = 0;
-  for (let t = 0; t < T; t++) {
-    const d = valid[t] - mean;
+  for (const t of finiteIdx) {
+    const d = series[t] - mean;
     gamma0 += d * d;
   }
   gamma0 /= T;
 
-  const limitLag = Math.min(maxLag, T - 2);
+  const limitLag = Math.min(maxLag, series.length - 2);
   const lags = [];
   for (let k = 0; k <= limitLag; k++) {
     if (k === 0 || gamma0 <= EPSILON) {
       lags.push({ lag: k, acf: 1.0 });
     } else {
       let gammaK = 0;
-      for (let t = k; t < T; t++) {
-        gammaK += (valid[t] - mean) * (valid[t - k] - mean);
+      let pairCount = 0;
+      for (let t = k; t < series.length; t++) {
+        if (!Number.isFinite(series[t]) || !Number.isFinite(series[t - k])) continue;
+        gammaK += (series[t] - mean) * (series[t - k] - mean);
+        pairCount++;
       }
-      gammaK /= T;
-      lags.push({ lag: k, acf: gammaK / gamma0 });
+      // Keep the original complete-series estimator; with gaps, average only aligned pairs.
+      const denom = pairCount === T - k ? T : Math.max(pairCount, 1);
+      lags.push({ lag: k, acf: pairCount > 0 ? (gammaK / denom) / gamma0 : 0 });
     }
   }
 
@@ -1244,16 +1251,20 @@ export function computeACF(seriesValues, maxLag = 16) {
  * Conforms strictly to STATISTICAL_STANDARDS.md Section I.1
  */
 export function computeOneWayANOVA(groupsMap) {
-  const groupKeys = Object.keys(groupsMap).filter(k => Array.isArray(groupsMap[k]) && groupsMap[k].length > 0);
+  const groupEntries = groupsMap instanceof Map
+    ? Array.from(groupsMap.entries())
+    : Object.getOwnPropertyNames(groupsMap || {}).map(k => [k, groupsMap[k]]);
+  const groupKeys = groupEntries.filter(([, vals]) => Array.isArray(vals) && vals.length > 0).map(([k]) => k);
+  const groupValues = key => (groupsMap instanceof Map ? groupsMap.get(key) : groupsMap[key]);
   const k = groupKeys.length;
   if (k < 2) return { valid: false, reason: 'At least 2 non-empty groups required.' };
 
   let N = 0;
   let grandSum = 0;
-  const groupStats = {};
+  const groupStats = Object.create(null);
 
   for (const key of groupKeys) {
-    const stats = computeUnivariateStats(groupsMap[key]);
+    const stats = computeUnivariateStats(groupValues(key));
     if (stats.valid && stats.n > 0) {
       groupStats[key] = stats;
       N += stats.n;

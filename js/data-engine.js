@@ -219,6 +219,22 @@ const ORDINAL_LEXICONS = [
 ];
 
 /**
+ * Parse a scalar cell the same way CSV import does: keep leading-zero identifiers
+ * as strings, treat NA/null/NaN tokens as missing, and coerce finite numerals.
+ */
+export function parseScalarCell(cellStr) {
+  if (cellStr === null || cellStr === undefined) return null;
+  const raw = String(cellStr);
+  if (raw === '' || raw.toLowerCase() === 'na' || raw.toLowerCase() === 'null' || raw.toLowerCase() === 'nan') {
+    return null;
+  }
+  const numVal = Number(raw);
+  const hasLeadingZero = /^0\d+$/.test(raw);
+  if (!hasLeadingZero && Number.isFinite(numVal)) return numVal;
+  return raw;
+}
+
+/**
  * RFC 4180 Compliant Delimited Text Parser (CSV / TSV / Semicolon)
  * Conforms strictly to DATA_CONVENTIONS.md Section D.1
  */
@@ -273,17 +289,7 @@ function parseDelimitedTextUnchecked(rawText, options = {}) {
     for (let cIdx = 0; cIdx < headers.length; cIdx++) {
       const colName = headers[cIdx];
       const cellStr = rawRow[cIdx] !== undefined ? rawRow[cIdx] : '';
-      if (cellStr === '' || cellStr.toLowerCase() === 'na' || cellStr.toLowerCase() === 'null' || cellStr.toLowerCase() === 'nan') {
-        rowObj[colName] = null;
-      } else {
-        const numVal = Number(cellStr);
-        const hasLeadingZero = /^0\d+$/.test(cellStr);
-        if (!hasLeadingZero && cellStr !== '' && Number.isFinite(numVal)) {
-          rowObj[colName] = numVal;
-        } else {
-          rowObj[colName] = cellStr;
-        }
-      }
+      rowObj[colName] = parseScalarCell(cellStr);
     }
     rows.push(rowObj);
   }
@@ -458,7 +464,7 @@ export function inferVariableType(colName, values, totalRows, userMetadata = {})
     }
 
     const dateRegex = /^\d{4}[-/](\d{1,2}|Q[1-4])([-/]\d{1,2})?$/i;
-    const datetimeRegex = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/;
+    const datetimeRegex = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
     const dateMatches = uniqueVals.filter(u => dateRegex.test(u) || datetimeRegex.test(u)).length;
     if (dateMatches / nUnique >= 0.85) {
       const isDateTime = uniqueVals.some(u => datetimeRegex.test(u));
@@ -654,7 +660,9 @@ export function profileDataset(rows, headers, userOverrides = {}, datasetMeta = 
 
   for (const colName of colNames) {
     const rawCol = rows.map(r => r[colName]);
-    const override = userOverrides[colName] || {};
+    const override = Object.prototype.hasOwnProperty.call(userOverrides || {}, colName)
+      ? (userOverrides[colName] || {})
+      : {};
     const inference = inferVariableType(colName, rawCol, nRows, override);
     const tax = VARIABLE_TAXONOMY[inference.inferredType] || VARIABLE_TAXONOMY.unknown;
 
@@ -774,7 +782,9 @@ export function applyTransformationStep(datasetState, step) {
     case 'filter': {
       const { column, operator, value } = step;
       if (!clonedHeaders.includes(column)) return datasetState;
-      const numTarget = Number(value);
+      const knownOperators = ['not_null', 'eq', 'neq', 'contains', 'gt', 'gte', 'lt', 'lte'];
+      if (!knownOperators.includes(operator)) return datasetState;
+      const numTarget = missingNumber(value);
       const filtered = clonedRows.filter(r => {
         const cell = r[column];
         if (operator === 'not_null') return cell !== null && cell !== undefined && cell !== '';
@@ -782,13 +792,13 @@ export function applyTransformationStep(datasetState, step) {
         if (operator === 'eq') return String(cell).toLowerCase() === String(value).toLowerCase();
         if (operator === 'neq') return String(cell).toLowerCase() !== String(value).toLowerCase();
         if (operator === 'contains') return String(cell).toLowerCase().includes(String(value).toLowerCase());
-        const cNum = Number(cell);
+        const cNum = missingNumber(cell);
         if (!Number.isFinite(cNum) || !Number.isFinite(numTarget)) return false;
         if (operator === 'gt') return cNum > numTarget;
         if (operator === 'gte') return cNum >= numTarget;
         if (operator === 'lt') return cNum < numTarget;
         if (operator === 'lte') return cNum <= numTarget;
-        return true;
+        return false;
       });
       return {
         rows: filtered,
@@ -930,8 +940,10 @@ export function applyTransformationStep(datasetState, step) {
         if (match) {
           if (part === 'year') extracted = Number(match[1]);
           else if (part === 'month' && match[2]) {
-            const mIdx = Math.max(1, Math.min(12, Number(match[2]))) - 1;
-            extracted = monthNamesShort[mIdx];
+            const monthNum = Number(match[2]);
+            extracted = Number.isInteger(monthNum) && monthNum >= 1 && monthNum <= 12
+              ? monthNamesShort[monthNum - 1]
+              : null;
           }
         }
         return { ...r, [newCol]: extracted };
