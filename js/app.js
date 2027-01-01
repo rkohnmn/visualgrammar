@@ -21,6 +21,7 @@ import {
 import {
   VARIABLE_TAXONOMY,
   parseDelimitedText,
+  parseScalarCell,
   parseDataSenseJSON,
   getSampleQuartetLabModelOutputJSON,
   getSampleResampleLabJSON,
@@ -338,8 +339,14 @@ export function recomputeDatasetPipeline() {
   saveRecentWorkspace({
     datasetId: appState.datasetId,
     datasetTitle: appState.datasetTitle,
+    datasetDescription: appState.datasetDescription,
+    datasetProvenance: appState.datasetProvenance,
     isPreset: appState.isPreset,
-    chartConfig: appState.chartConfig
+    chartConfig: appState.chartConfig,
+    rawHeaders: appState.isPreset ? undefined : appState.rawHeaders,
+    rawRows: appState.isPreset ? undefined : appState.rawRows,
+    userOverrides: appState.isPreset ? undefined : appState.userOverrides,
+    transformations: appState.isPreset ? undefined : appState.transformations
   }, appState.allowLocalSave);
 }
 
@@ -444,7 +451,24 @@ function wireHomeWorkbench() {
         showToast('No saved local session found.');
         return;
       }
-      if (recent.datasetId) loadPresetDataset(recent.datasetId, false);
+      if (recent.isPreset !== false && recent.datasetId) {
+        loadPresetDataset(recent.datasetId, false);
+      } else if (Array.isArray(recent.rawRows) && Array.isArray(recent.rawHeaders) && recent.rawHeaders.length > 0) {
+        appState.isPreset = false;
+        appState.datasetId = recent.datasetId || 'custom_csv';
+        appState.datasetTitle = recent.datasetTitle || 'Restored Dataset';
+        appState.datasetDescription = recent.datasetDescription || 'Restored from local browser storage.';
+        appState.datasetProvenance = recent.datasetProvenance || 'Restored local workspace';
+        appState.rawHeaders = [...recent.rawHeaders];
+        appState.rawRows = recent.rawRows.map(r => ({ ...r }));
+        appState.userOverrides = recent.userOverrides && typeof recent.userOverrides === 'object' ? recent.userOverrides : {};
+        appState.transformations = Array.isArray(recent.transformations) ? recent.transformations : [];
+        appState.transformRedoStack = [];
+        recomputeDatasetPipeline();
+      } else {
+        showToast('Saved custom dataset is no longer available.');
+        return;
+      }
       if (recent.chartConfig) Object.assign(appState.chartConfig, recent.chartConfig);
       refreshAllViews();
       navigateToView('studio');
@@ -520,7 +544,7 @@ function renderHomePreview() {
   const summaryEl = document.getElementById('home-preview-summary');
   if (summaryEl && res.interpretation) {
     const modeObj = res.interpretation[appState.explanationLevel] || res.interpretation.standard;
-    summaryEl.innerHTML = `<strong>${chart.name} (${appState.explanationLevel.toUpperCase()} mode):</strong> ${modeObj.reveals}`;
+    summaryEl.innerHTML = `<strong>${escapeHtml(chart.name)} (${escapeHtml(appState.explanationLevel.toUpperCase())} mode):</strong> ${escapeHtml(modeObj.reveals)}`;
   }
 }
 
@@ -744,7 +768,7 @@ function renderUnderstandDataView() {
         const s = v.numericStats;
         summaryHtml = `<span class="mono">Mean=${s.mean.toFixed(2)}, SD=${s.sd.toFixed(2)}, Med=${s.median.toFixed(2)}, IQR=${s.iqr.toFixed(2)}, Range=[${s.min.toFixed(2)}, ${s.max.toFixed(2)}]</span>`;
       } else if (v.dateRange) {
-        summaryHtml = `<span class="mono">Date Range: ${v.dateRange.start} → ${v.dateRange.end}</span>`;
+        summaryHtml = `<span class="mono">Date Range: ${escapeHtml(v.dateRange.start)} → ${escapeHtml(v.dateRange.end)}</span>`;
       } else {
         const topFreqs = v.frequencies.slice(0, 4).map(f => `${escapeHtml(f.value)} (${f.count})`).join(', ');
         summaryHtml = `<span>Top classes: ${topFreqs}</span>`;
@@ -774,7 +798,7 @@ function renderUnderstandDataView() {
     tbody.querySelectorAll('.var-type-override-select').forEach(sel => {
       sel.addEventListener('change', () => {
         const colName = sel.getAttribute('data-var-name');
-        if (!appState.userOverrides[colName]) appState.userOverrides[colName] = {};
+        if (!Object.prototype.hasOwnProperty.call(appState.userOverrides, colName)) appState.userOverrides[colName] = {};
         appState.userOverrides[colName].overrideType = sel.value;
         recomputeDatasetPipeline();
         refreshAllViews();
@@ -785,7 +809,7 @@ function renderUnderstandDataView() {
     tbody.querySelectorAll('.var-unit-input').forEach(inp => {
       inp.addEventListener('change', () => {
         const colName = inp.getAttribute('data-var-unit');
-        if (!appState.userOverrides[colName]) appState.userOverrides[colName] = {};
+        if (!Object.prototype.hasOwnProperty.call(appState.userOverrides, colName)) appState.userOverrides[colName] = {};
         appState.userOverrides[colName].unit = inp.value.trim();
         recomputeDatasetPipeline();
         refreshAllViews();
@@ -858,12 +882,7 @@ function renderDataPreviewTable(searchQuery = '') {
 
       const commitEdit = () => {
         const nextStr = input.value.trim();
-        if (nextStr === '' || nextStr.toLowerCase() === 'null' || nextStr.toLowerCase() === 'na') {
-          rawRow[colName] = null;
-        } else {
-          const num = Number(nextStr);
-          rawRow[colName] = (!/⁰\d+$/.test(nextStr) && Number.isFinite(num)) ? num : nextStr;
-        }
+        rawRow[colName] = parseScalarCell(nextStr);
         recomputeDatasetPipeline();
         refreshAllViews();
         showToast(`Updated ${colName} on observation ${obsId}.`);
@@ -1372,7 +1391,7 @@ function handleCanvasHover(e, canvas, tooltipEl, hitRegions) {
     tooltipEl.innerHTML = `<strong>${escapeHtml(matched.label)}</strong><br>${escapeHtml(matched.details)}`;
     const readout = document.getElementById('studio-live-readout');
     if (readout && !appState.selectedMarkLabel) {
-      readout.textContent = `${escapeHtml(matched.label)} — ${escapeHtml(matched.details)}`;
+      readout.textContent = `${matched.label} — ${matched.details}`;
     }
   } else {
     tooltipEl.style.display = 'none';
@@ -1384,7 +1403,7 @@ function handleCanvasClickSelect(e, canvas, hitRegions) {
   const readout = document.getElementById('studio-live-readout');
   if (matched) {
     appState.selectedMarkLabel = matched.label;
-    if (readout) readout.textContent = `Selected: ${escapeHtml(matched.label)} — ${escapeHtml(matched.details)}`;
+    if (readout) readout.textContent = `Selected: ${matched.label} — ${matched.details}`;
   } else {
     appState.selectedMarkLabel = null;
     if (readout) readout.textContent = 'Move pointer over chart or click a mark to select →';
@@ -1514,7 +1533,7 @@ function renderChartStudioWorkspace() {
             Object.assign(appState.chartConfig, w.autoFix.patch);
             syncStudioControlsFromState();
             renderChartStudioWorkspace();
-            showToast(`Applied integrity correction: ${escapeHtml(w.autoFix.label)}`);
+            showToast(`Applied integrity correction: ${w.autoFix.label}`);
           }
         });
       });
@@ -1565,7 +1584,7 @@ function renderStudioStatisticalSummaryTable(summaryData = {}) {
               <td class="numeric">${d.interceptCI95[1].toFixed(4)}</td>
             </tr>
             <tr>
-              <td><strong>${summaryData.xCol || 'Slope X'}</strong></td>
+              <td><strong>${escapeHtml(summaryData.xCol || 'Slope X')}</strong></td>
               <td class="numeric">${d.slope.toFixed(4)}</td>
               <td class="numeric">${d.seSlope.toFixed(4)}</td>
               <td class="numeric">${d.tSlope.toFixed(2)}</td>

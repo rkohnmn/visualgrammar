@@ -19,6 +19,7 @@ import {
   EPSILON
 } from './math-engine.js';
 import { getChartById } from './chart-registry.js';
+import { missingNumber } from './import-safety.js';
 
 export const PALETTE_HUES = {
   datasense: ['#0F6E56', '#D9381E', '#1D4ED8', '#B45309', '#7C3AED', '#0891B2', '#BE185D', '#4D7C0F'],
@@ -372,11 +373,11 @@ function renderCategorical1D(ctx, rows, profile, config, env) {
     if (k === null || k === undefined || k === '') continue;
     // Percentages must use the rows contributing to the plotted statistic.
     const rawY = yCol ? r[yCol] : null;
-    if (yCol && (rawY === null || rawY === undefined || rawY === '' ||
-                 typeof rawY === 'boolean' || !Number.isFinite(Number(rawY)))) continue;
+    const yNum = yCol ? missingNumber(rawY) : 1;
+    if (yCol && !Number.isFinite(yNum)) continue;
     const key = String(k);
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(yCol ? Number(rawY) : 1);
+    groups.get(key).push(yCol ? yNum : 1);
     totalValid++;
   }
 
@@ -857,7 +858,8 @@ function renderKDEChart(ctx, rows, profile, config, env) {
       if (gk === null || gk === undefined || gk === '') continue;
       const key = String(gk);
       if (!groupMap.has(key)) groupMap.set(key, []);
-      if (Number.isFinite(Number(r[xCol]))) groupMap.get(key).push(Number(r[xCol]));
+      const xNum = missingNumber(r[xCol]);
+      if (Number.isFinite(xNum)) groupMap.get(key).push(xNum);
     }
   } else {
     groupMap.set('All Observations', allStats.sorted);
@@ -1088,18 +1090,18 @@ function renderDistributionGroupChart(ctx, rows, profile, config, env) {
       : (chartType === 'grouped_boxplot' ? catCols[0] : null);
   }
 
-  const groupsObj = {};
+  const groupsObj = Object.create(null);
   if (groupCol && profile.variableMap[groupCol]) {
     for (const r of rows) {
       const g = r[groupCol];
-      const v = Number(r[numCol]);
+      const v = missingNumber(r[numCol]);
       if (g === null || g === undefined || g === '' || !Number.isFinite(v)) continue;
       const k = String(g);
       if (!groupsObj[k]) groupsObj[k] = [];
       groupsObj[k].push(v);
     }
   } else {
-    groupsObj[numCol] = rows.map(r => Number(r[numCol])).filter(Number.isFinite);
+    groupsObj[numCol] = rows.map(r => missingNumber(r[numCol])).filter(Number.isFinite);
   }
 
   const groupKeys = Object.keys(groupsObj).filter(k => groupsObj[k].length > 0).slice(0, 10);
@@ -1307,8 +1309,8 @@ function renderBivariateCartesian(ctx, rows, profile, config, env) {
 
   const pts = [];
   rows.forEach((r, idx) => {
-    let x = Number(r[xCol]);
-    let y = Number(r[yCol]);
+    let x = missingNumber(r[xCol]);
+    let y = missingNumber(r[yCol]);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (config.logScaleX && x > 0) x = Math.log10(x);
     if (config.logScaleY && y > 0) y = Math.log10(y);
@@ -1317,10 +1319,10 @@ function renderBivariateCartesian(ctx, rows, profile, config, env) {
       label: r.case_label || r.station_code || r.obs_id || `Obs ${idx + 1}`,
       x,
       y,
-      rawX: Number(r[xCol]),
-      rawY: Number(r[yCol]),
+      rawX: missingNumber(r[xCol]),
+      rawY: missingNumber(r[yCol]),
       group: colorCol ? String(r[colorCol] ?? 'Unassigned') : 'All',
-      sizeVal: sizeCol && Number.isFinite(Number(r[sizeCol])) ? Math.max(0, Number(r[sizeCol])) : 1,
+      sizeVal: sizeCol && Number.isFinite(missingNumber(r[sizeCol])) ? Math.max(0, missingNumber(r[sizeCol])) : 1,
       timeLabel: r.obs_date || r.year_month || ''
     });
   });
@@ -1543,7 +1545,7 @@ function renderHexbin2D(ctx, rows, profile, config, env) {
   const yCol = config.y || quantCols[1] || quantCols[0] || profile.headers[1];
 
   const pts = rows
-    .map(r => ({ x: Number(r[xCol]), y: Number(r[yCol]) }))
+    .map(r => ({ x: missingNumber(r[xCol]), y: missingNumber(r[yCol]) }))
     .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
 
   const gridCount = Math.max(4, Math.min(20, Number(config.binCount) || 8));
@@ -1613,7 +1615,7 @@ function renderHeatmapMatrix(ctx, rows, profile, config, env) {
       quantCols.forEach((col, cIdx) => {
         const x = margin.left + cIdx * cw;
         const st = colStats[col];
-        const rawV = Number(r[col]);
+        const rawV = missingNumber(r[col]);
         const z = st && st.valid && st.sd > EPSILON && Number.isFinite(rawV) ? (rawV - st.mean) / st.sd : 0;
 
         ctx.fillStyle = z >= 0 ? tokens.primary : tokens.secondary;
@@ -1730,7 +1732,7 @@ function renderTemporalSeries(ctx, rows, profile, config, env) {
 
   rows.forEach(r => {
     const xv = r[xCol];
-    const yv = Number(r[yCol]);
+    const yv = missingNumber(r[yCol]);
     if (xv === null || xv === undefined || xv === '' || !Number.isFinite(yv)) return;
     const xKey = String(xv);
     const gKey = groupCol && r[groupCol] !== undefined && r[groupCol] !== null ? String(r[groupCol]) : yCol;
@@ -1968,8 +1970,8 @@ function renderMultiPanelGrid(ctx, rows, profile, config, env) {
           const sy = statsMap[vY];
           if (sx.valid && sy.valid) {
             rows.forEach((r, rIdx) => {
-              const xv = Number(r[vX]);
-              const yv = Number(r[vY]);
+              const xv = missingNumber(r[vX]);
+              const yv = missingNumber(r[vY]);
               if (!Number.isFinite(xv) || !Number.isFinite(yv)) return;
               const px = cx0 + 6 + ((xv - sx.min) / Math.max(EPSILON, sx.range)) * (cw - 12);
               const py = cy0 + ch - 6 - ((yv - sy.min) / Math.max(EPSILON, sy.range)) * (ch - 12);
@@ -2006,8 +2008,8 @@ function renderMultiPanelGrid(ctx, rows, profile, config, env) {
   const groups = new Map();
   rows.forEach(r => {
     const fk = r[facetCol];
-    const xv = Number(r[xCol]);
-    const yv = Number(r[yCol]);
+    const xv = missingNumber(r[xCol]);
+    const yv = missingNumber(r[yCol]);
     if (fk === null || fk === undefined || !Number.isFinite(xv) || !Number.isFinite(yv)) return;
     const key = String(fk);
     if (!groups.has(key)) groups.set(key, []);
@@ -2102,7 +2104,7 @@ function renderCorrelogram(ctx, rows, profile, config, env) {
       const colA = quantCols[i];
       const colB = quantCols[j];
       const paired = rows
-        .map(r => ({ x: Number(r[colA]), y: Number(r[colB]) }))
+        .map(r => ({ x: missingNumber(r[colA]), y: missingNumber(r[colB]) }))
         .filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y));
       const diag = i === j ? { valid: true, r: 1.0, spearmanRho: 1.0, n: paired.length } : computeDatasetDiagnostics(paired);
       const rVal = diag.valid ? diag.r : 0;
@@ -2310,15 +2312,15 @@ function renderUncertaintyIntervals(ctx, rows, profile, config, env) {
 
   if (hasExplicitCols) {
     items = rows.map(r => {
-      const est = Number(r.point_estimate);
-      const se = Number(r.se || 1);
-      const n = Number(r.sample_size || 100);
+      const est = missingNumber(r.point_estimate);
+      const se = Number.isFinite(missingNumber(r.se)) ? missingNumber(r.se) : 1;
+      const n = Number.isFinite(missingNumber(r.sample_size)) ? missingNumber(r.sample_size) : 100;
       const sd = se * Math.sqrt(n);
-      let low = Number(r.ci95_low);
-      let high = Number(r.ci95_high);
+      let low = missingNumber(r.ci95_low);
+      let high = missingNumber(r.ci95_high);
       if (uncType === 'pi95' && r.pred95_low !== undefined) {
-        low = Number(r.pred95_low);
-        high = Number(r.pred95_high);
+        low = missingNumber(r.pred95_low);
+        high = missingNumber(r.pred95_high);
       } else if (uncType === 'se') {
         low = est - se;
         high = est + se;
@@ -2331,10 +2333,10 @@ function renderUncertaintyIntervals(ctx, rows, profile, config, env) {
         est,
         low,
         high,
-        ciLow: Number(r.ci95_low),
-        ciHigh: Number(r.ci95_high),
-        piLow: Number(r.pred95_low ?? est - 2 * sd),
-        piHigh: Number(r.pred95_high ?? est + 2 * sd),
+        ciLow: missingNumber(r.ci95_low),
+        ciHigh: missingNumber(r.ci95_high),
+        piLow: Number.isFinite(missingNumber(r.pred95_low)) ? missingNumber(r.pred95_low) : est - 2 * sd,
+        piHigh: Number.isFinite(missingNumber(r.pred95_high)) ? missingNumber(r.pred95_high) : est + 2 * sd,
         se,
         n
       };
@@ -2345,7 +2347,7 @@ function renderUncertaintyIntervals(ctx, rows, profile, config, env) {
     const gMap = new Map();
     rows.forEach(r => {
       const k = r[catCol];
-      const v = Number(r[numCol]);
+      const v = missingNumber(r[numCol]);
       if (k === null || k === undefined || !Number.isFinite(v)) return;
       const key = String(k);
       if (!gMap.has(key)) gMap.set(key, []);
@@ -2520,7 +2522,7 @@ function renderPartToWhole(ctx, rows, profile, config, env) {
     if (yCol) {
       const rawY = r[yCol];
       if (rawY === null || rawY === undefined || rawY === '' || typeof rawY === 'boolean') return;
-      w = Number(rawY);
+      w = missingNumber(rawY);
       if (!Number.isFinite(w) || w <= 0) return;
     }
     const key = String(k);
@@ -2721,7 +2723,7 @@ function renderMultivariateCoordinates(ctx, rows, profile, config, env) {
       ctx.beginPath();
       quantCols.forEach((col, cIdx) => {
         const st = statsMap[col];
-        const v = Number(r[col]);
+        const v = missingNumber(r[col]);
         const norm = st && st.valid && st.range > EPSILON && Number.isFinite(v) ? (v - st.min) / st.range : 0.5;
         const px = margin.left + cIdx * axisStep;
         const py = margin.top + plotH - norm * plotH;
@@ -2734,7 +2736,7 @@ function renderMultivariateCoordinates(ctx, rows, profile, config, env) {
             y: py,
             r: 6,
             label: `${r.obs_id || `Row ${rIdx + 1}`} (${gName})`,
-            details: quantCols.map(k => `${k}: ${formatTick(Number(r[k]))}`).join(' | ')
+            details: quantCols.map(k => `${k}: ${formatTick(missingNumber(r[k]))}`).join(' | ')
           });
         }
       });
@@ -2781,7 +2783,7 @@ function renderMultivariateCoordinates(ctx, rows, profile, config, env) {
       ctx.beginPath();
       quantCols.forEach((col, cIdx) => {
         const st = statsMap[col];
-        const norm = st && st.valid && st.range > EPSILON ? (Number(r[col]) - st.min) / st.range : 0.5;
+        const norm = st && st.valid && st.range > EPSILON && Number.isFinite(missingNumber(r[col])) ? (missingNumber(r[col]) - st.min) / st.range : 0.5;
         const ang = -Math.PI / 2 + (2 * Math.PI * cIdx) / M;
         const px = cx + Math.cos(ang) * (maxR * (0.15 + 0.85 * norm));
         const py = cy + Math.sin(ang) * (maxR * (0.15 + 0.85 * norm));
@@ -2808,19 +2810,21 @@ function renderSerialDiagnostics(ctx, rows, profile, config, env) {
   const { margin, plotW, plotH, tokens, palette, hitRegions } = env;
   const quantCols = profile.variables.filter(v => v.taxonomy.family === 'quantitative').map(v => v.name);
   const yCol = config.y && quantCols.includes(config.y) ? config.y : (quantCols[0] || profile.headers[0]);
-  const series = rows.map(r => Number(r[yCol])).filter(Number.isFinite);
+  const series = rows.map(r => missingNumber(r[yCol]));
+  const finiteSeries = series.filter(Number.isFinite);
 
   if (config.chartType === 'lag_plot') {
     const pairs = [];
     for (let t = 1; t < series.length; t++) {
+      if (!Number.isFinite(series[t - 1]) || !Number.isFinite(series[t])) continue;
       pairs.push({ id: `t_${t + 1}`, label: `t=${t} → t=${t + 1}`, x: series[t - 1], y: series[t] });
     }
     const diag = computeDatasetDiagnostics(pairs);
     drawCartesianFrame(ctx, margin, plotW, plotH, tokens, `Lagged Observation y_{t-1} (${yCol})`, `Current Observation y_t (${yCol})`);
     if (pairs.length === 0) return {};
 
-    const minV = Math.min(...series);
-    const maxV = Math.max(...series);
+    const minV = Math.min(...finiteSeries);
+    const maxV = Math.max(...finiteSeries);
     const span = Math.max(EPSILON, maxV - minV) * 1.1;
     const dom0 = minV - span * 0.05;
     const toX = v => margin.left + ((v - dom0) / span) * plotW;
@@ -2934,7 +2938,7 @@ function renderRelationalFlow(ctx, rows, profile, config, env) {
     rows.forEach(r => {
       const k = r[srcCol];
       if (!k) return;
-      const w = weightCol && Number.isFinite(Number(r[weightCol])) ? Number(r[weightCol]) : 1;
+      const w = weightCol && Number.isFinite(missingNumber(r[weightCol])) ? missingNumber(r[weightCol]) : 1;
       freq.set(String(k), (freq.get(String(k)) || 0) + w);
     });
     const words = Array.from(freq.entries()).sort((a, b) => b[1] - a[1]).slice(0, 18);
